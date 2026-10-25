@@ -11,6 +11,7 @@ import ym.ecolink.economy.ReasonTags
 import ym.ecolink.platform.ServerTaskDispatcher
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.ConcurrentHashMap
 
 class ShopService(
@@ -42,25 +43,63 @@ class ShopService(
             actor = player.name,
             reason = ReasonTags.shopBuy(product.key)
         ).thenCompose { record ->
-            val dispatchFuture = CompletableFuture<ShopPurchaseReceipt>()
-            dispatcher.runGlobal {
-                try {
-                    deliverProduct(player, product, currency)
-                    dispatchFuture.complete(
-                        ShopPurchaseReceipt(
-                            product = product,
-                            currencyKey = currency.key,
-                            amount = product.price,
-                            remainingBalance = record.balance
-                        )
+            deliverProductAsync(player, product, currency)
+                .thenApply {
+                    ShopPurchaseReceipt(
+                        product = product,
+                        currencyKey = currency.key,
+                        amount = product.price,
+                        remainingBalance = record.balance
                     )
-                } catch (error: Throwable) {
-                    dispatchFuture.completeExceptionally(error)
                 }
-            }
-            dispatchFuture
+                .handle { receipt, deliveryError ->
+                    if (deliveryError == null) {
+                        CompletableFuture.completedFuture(receipt)
+                    } else {
+                        refundPurchase(identity, currency, product, deliveryError)
+                    }
+                }
+                .thenCompose { it }
         }.whenComplete { _, _ ->
             purchasingPlayers.remove(player.uniqueId)
+        }
+    }
+
+    private fun deliverProductAsync(
+        player: Player,
+        product: ShopProductDefinition,
+        currency: CurrencyDefinition
+    ): CompletableFuture<Unit> {
+        val future = CompletableFuture<Unit>()
+        dispatcher.runGlobal {
+            try {
+                deliverProduct(player, product, currency)
+                future.complete(Unit)
+            } catch (error: Throwable) {
+                future.completeExceptionally(error)
+            }
+        }
+        return future
+    }
+
+    private fun refundPurchase(
+        identity: AccountIdentity,
+        currency: CurrencyDefinition,
+        product: ShopProductDefinition,
+        deliveryError: Throwable
+    ): CompletableFuture<ShopPurchaseReceipt> {
+        val cause = unwrap(deliveryError)
+        return economyService.addBalance(
+            target = identity,
+            currencyKey = currency.key,
+            amount = product.price,
+            actor = plugin.name,
+            reason = ReasonTags.shopRefund(product.key)
+        ).handle { _, refundError ->
+            if (refundError != null) {
+                cause.addSuppressed(unwrap(refundError))
+            }
+            throw CompletionException(cause)
         }
     }
 
@@ -92,5 +131,9 @@ class ShopService(
         val future = CompletableFuture<T>()
         future.completeExceptionally(error)
         return future
+    }
+
+    private fun unwrap(error: Throwable): Throwable {
+        return error.cause ?: error
     }
 }

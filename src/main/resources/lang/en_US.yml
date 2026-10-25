@@ -2,7 +2,8 @@ prefix: '<gradient:#4FC3F7:#7CFFCB><bold>Ecolink</bold></gradient><gray> | </gra
 
 usage:
   root: '/el <me|buy|top|pay|create|give|reset|delete|reload|help>'
-  money-root: '/money [player]|pay <player> <amount>|top [page]|give <player> <amount>|set <player> <amount>|take <player> <amount>'
+  money-root: '/money [player]'
+  money-pay: '/money pay <player> <amount>'
   money-give: '/money give <player> <amount>'
   money-set: '/money set <player> <amount>'
   money-take: '/money take <player> <amount>'
@@ -34,6 +35,7 @@ messages:
     account-not-found-selector: '<prefix><#FF6B6B>Account not found:</#FF6B6B> <white><selector></white>'
     insufficient-funds: '<prefix><#FF6B6B>Insufficient balance.</#FF6B6B> <gray>Current:</gray> <white><amount></white>'
     operation-failed: '<prefix><#FF6B6B>Operation failed:</#FF6B6B> <white><error></white>'
+    runtime-busy: '<prefix><#FFD166>A create/delete/reload task is already running. Please wait a moment and try again.</#FFD166>'
   validation:
     invalid-amount: '<prefix><#FF6B6B>Invalid amount:</#FF6B6B> <white><input></white>'
     amount-positive: '<prefix><#FF6B6B>Amount must be greater than 0.</#FF6B6B>'
@@ -48,7 +50,14 @@ messages:
     buy: '<prefix><#7CFFCB>/el buy <product></#7CFFCB> <gray>- buy a configured product</gray>'
     top: '<prefix><#7CFFCB>/el top <currency> [page]</#7CFFCB> <gray>- view a multi-currency leaderboard</gray>'
     pay: '<prefix><#7CFFCB>/el pay <player> <currency> <amount></#7CFFCB> <gray>- transfer a specific currency</gray>'
-    money: '<prefix><#7CFFCB>/money</#7CFFCB> <gray>- view or operate on the Vault primary currency</gray>'
+    money: '<prefix><#7CFFCB>/money help</#7CFFCB> <gray>- view Vault primary currency commands (requires Vault)</gray>'
+    money-header: '<prefix><gradient:#4FC3F7:#7CFFCB><bold>Money Command Guide</bold></gradient>'
+    money-query: '<prefix><#7CFFCB>/money [player]</#7CFFCB> <gray>- view the Vault primary currency balance</gray>'
+    money-pay: '<prefix><#7CFFCB>/money pay <player> <amount></#7CFFCB> <gray>- transfer the Vault primary currency</gray>'
+    money-top: '<prefix><#7CFFCB>/money top [page]</#7CFFCB> <gray>- view the Vault primary currency leaderboard</gray>'
+    money-give: '<prefix><#FFD166>/money give <player> <amount></#FFD166> <gray>- grant the Vault primary currency</gray>'
+    money-set: '<prefix><#FFD166>/money set <player> <amount></#FFD166> <gray>- set the Vault primary currency balance</gray>'
+    money-take: '<prefix><#FFD166>/money take <player> <amount></#FFD166> <gray>- deduct the Vault primary currency</gray>'
     create: '<prefix><#FFD166>/el create <currency></#FFD166> <gray>- enable a configured currency</gray>'
     give: '<prefix><#FFD166>/el give <player> <currency> <amount></#FFD166> <gray>- grant a specific currency</gray>'
     reset: '<prefix><#FFD166>/el reset <player> <currency></#FFD166> <gray>- reset a balance to the configured start value</gray>'
@@ -56,6 +65,8 @@ messages:
     reload: '<prefix><#FFD166>/el reload</#FFD166> <gray>- reload config, language, and runtime services</gray>'
     migrate-storage: '<prefix><#FFD166>/el migrate storage [overwrite]</#FFD166> <gray>- copy the active database into the configured remote target</gray>'
   command:
+    money:
+      unavailable: '<prefix><#FF6B6B>Vault is missing or disabled in config. money / balance / pay / baltop are unavailable.</#FF6B6B>'
     me:
       header: '<prefix><gradient:#4FC3F7:#7CFFCB><bold>Your Economy Profile</bold></gradient>'
       line: '<prefix><white><currency></white> <gray>-></gray> <white><amount></white>'

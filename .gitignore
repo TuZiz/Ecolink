@@ -3,6 +3,7 @@
 
 # Gradle cache folder
 .gradle
+.kotlin
 
 # Gradle build folder
 build
@@ -19,6 +20,8 @@ hs_err_pid*
 
 # Common working directory
 run
+/lang/
+/libs/
 
 # Local migration fixtures
 CMI/

@@ -1,0 +1,40 @@
+# Ecolink 多货币配置。
+# enabled 控制当前启用货币，list 是可被启用的完整货币目录。
+
+default-key: "coins"
+
+enabled:
+  - "coins"
+  - "gems"
+
+management:
+  # 控制 /el create、/el delete 等运行时货币管理命令。
+  command-enabled: true
+  allow-create: true
+  allow-delete: true
+  protected:
+    - "coins"
+
+list:
+  # 字段说明：display-name 显示名，symbol 金额前缀，scale 小数位，starting-balance 初始余额。
+  # transferable 控制玩家转账，player-visible 控制 /el me 显示，leaderboard-enabled 控制排行榜。
+  # vault-primary 只能有一个主货币建议为 true，用于 Vault 和 /money。
+  coins:
+    display-name: "金币"
+    symbol: "$"
+    scale: 2
+    starting-balance: "0.00"
+    transferable: true
+    player-visible: true
+    leaderboard-enabled: true
+    vault-primary: true
+
+  gems:
+    display-name: "宝石"
+    symbol: "G"
+    scale: 0
+    starting-balance: "0"
+    transferable: false
+    player-visible: true
+    leaderboard-enabled: false
+    vault-primary: false

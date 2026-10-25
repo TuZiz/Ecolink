@@ -2,22 +2,30 @@ name: Ecolink
 version: "${version}"
 main: ym.ecolink.Ecolink
 api-version: "1.20"
+# 在世界加载前注册经济服务，供默认阶段启用的插件发现。
+load: STARTUP
 folia-supported: true
-authors: [ ymxc ]
+authors:
+  - ymxc
 description: "Cross-server async economy plugin with multi-currency, idempotent recharge, configurable shop, and PostgreSQL/MySQL storage."
-softdepend: [ Vault, PlaceholderAPI ]
+softdepend:
+  - Vault
+  - PlaceholderAPI
 
 commands:
   el:
     description: "Ecolink root command"
-    aliases: [ eco, ecolink ]
+    aliases:
+      - eco
+      - ecolink
     usage: "/el help"
   money:
     description: "Vault primary currency command"
-    usage: "/money [player]|pay <player> <amount>|top [page]|give <player> <amount>|set <player> <amount>|take <player> <amount>"
+    usage: "/money help"
   balance:
     description: "Check balances"
-    aliases: [ bal ]
+    aliases:
+      - bal
     usage: "/balance [player]"
   pay:
     description: "Pay another player"

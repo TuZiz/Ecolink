@@ -8,6 +8,7 @@ import org.bukkit.command.TabCompleter
 import org.bukkit.entity.Player
 import ym.ecolink.Ecolink
 import ym.ecolink.PluginRuntime
+import ym.ecolink.RuntimeMutationBusyException
 import ym.ecolink.economy.AccountIdentity
 import ym.ecolink.economy.InsufficientFundsException
 import ym.ecolink.economy.LedgerEntry
@@ -197,15 +198,9 @@ class EcoCommand(
             return true
         }
         plugin.updateEnabledCurrencies(runtime.settings.activeCurrencyKeys + currency.key).whenComplete { _, error ->
-            if (error != null) {
-                plugin.replyLater(
-                    sender,
-                    "messages.common.operation-failed",
-                    ph("error", unwrap(error).message ?: unwrap(error).javaClass.simpleName)
-                )
-                return@whenComplete
+            completeRuntimeMutation(sender, error) {
+                plugin.replyLater(sender, "messages.command.currency.created", ph("currency", currency.displayName))
             }
-            plugin.replyLater(sender, "messages.command.currency.created", ph("currency", currency.displayName))
         }
         return true
     }
@@ -303,28 +298,26 @@ class EcoCommand(
             plugin.reply(sender, "messages.command.currency.protected", ph("currency", currency.displayName))
             return true
         }
-        runtime.economyService.deleteCurrencyData(currency.key)
-            .thenCompose { summary ->
-                plugin.updateEnabledCurrencies(runtime.settings.activeCurrencyKeys - currency.key)
-                    .thenApply { summary }
-            }.whenComplete { summary, error ->
-                if (error != null) {
+        plugin.deleteCurrencyDataAndDisable(currency.key).whenComplete { summary, error ->
+            completeRuntimeMutation(sender, error) {
+                val deletedSummary = summary ?: run {
                     plugin.replyLater(
                         sender,
                         "messages.common.operation-failed",
-                        ph("error", unwrap(error).message ?: unwrap(error).javaClass.simpleName)
+                        ph("error", "Missing currency delete summary")
                     )
-                    return@whenComplete
+                    return@completeRuntimeMutation
                 }
                 plugin.replyLater(
                     sender,
                     "messages.command.currency.deleted",
                     ph("currency", currency.displayName),
-                    ph("balances", summary.balancesDeleted),
-                    ph("ledger", summary.ledgerDeleted),
-                    ph("recharges", summary.rechargesDeleted)
+                    ph("balances", deletedSummary.balancesDeleted),
+                    ph("ledger", deletedSummary.ledgerDeleted),
+                    ph("recharges", deletedSummary.rechargesDeleted)
                 )
             }
+        }
         return true
     }
 
@@ -333,26 +326,26 @@ class EcoCommand(
             plugin.reply(sender, "messages.command.admin.no-permission")
             return true
         }
-        plugin.reply(sender, "messages.command.reload.started")
-        plugin.reloadRuntime().whenComplete { _, error ->
-            if (error != null) {
-                plugin.replyLater(
-                    sender,
-                    "messages.common.operation-failed",
-                    ph("error", unwrap(error).message ?: unwrap(error).javaClass.simpleName)
-                )
-                return@whenComplete
+        val reloadFuture = plugin.reloadRuntime()
+        reloadFuture.whenComplete { _, error ->
+            completeRuntimeMutation(sender, error) {
+                plugin.replyLater(sender, "messages.command.reload.success")
             }
-            plugin.replyLater(sender, "messages.command.reload.success")
+        }
+        if (!reloadFuture.isCompletedExceptionally) {
+            plugin.reply(sender, "messages.command.reload.started")
         }
         return true
     }
 
     private fun handleMoney(sender: CommandSender, args: Array<out String>): Boolean {
         val runtime = requireReady(sender) ?: return true
+        if (!requireMoneySystem(sender, runtime)) {
+            return true
+        }
         val vaultCurrency = runtime.settings.vaultCurrency()
         if (args.isEmpty()) {
-            val player = sender as? Player ?: return sendUsage(sender, "money-root")
+            val player = sender as? Player ?: return sendMoneyHelp(sender)
             return queryBalance(
                 sender,
                 runtime,
@@ -406,7 +399,7 @@ class EcoCommand(
                     return true
                 }
                 if (args.size < 3) {
-                    return sendUsage(sender, "money-root")
+                    return sendUsage(sender, "money-pay")
                 }
                 val amount = parsePositiveAmount(runtime, sender, args[2], vaultCurrency.key) ?: return true
                 executePay(sender, runtime, player, args[1], vaultCurrency.key, amount)
@@ -421,7 +414,7 @@ class EcoCommand(
                 showTop(sender, runtime, vaultCurrency.key, page)
             }
 
-            "help" -> sendUsage(sender, "money-root")
+            "help" -> sendMoneyHelp(sender)
             else -> {
                 if (!sender.hasPermission("ecolink.balance.others")) {
                     plugin.reply(sender, "messages.command.balance.no-permission-others")
@@ -478,6 +471,9 @@ class EcoCommand(
 
     private fun handleBalance(sender: CommandSender, args: Array<out String>): Boolean {
         val runtime = requireReady(sender) ?: return true
+        if (!requireMoneySystem(sender, runtime)) {
+            return true
+        }
         val vaultCurrency = runtime.settings.vaultCurrency()
         if (args.isEmpty()) {
             val player = sender as? Player ?: return sendUsage(sender, "balance-other")
@@ -531,6 +527,9 @@ class EcoCommand(
 
     private fun handleStandalonePay(sender: CommandSender, args: Array<out String>): Boolean {
         val runtime = requireReady(sender) ?: return true
+        if (!requireMoneySystem(sender, runtime)) {
+            return true
+        }
         val player = sender as? Player ?: return sendPlayerOnly(sender)
         if (!player.hasPermission("ecolink.pay")) {
             plugin.reply(sender, "messages.command.pay.no-permission")
@@ -607,6 +606,9 @@ class EcoCommand(
 
     private fun handleBaltop(sender: CommandSender, args: Array<out String>): Boolean {
         val runtime = requireReady(sender) ?: return true
+        if (!requireMoneySystem(sender, runtime)) {
+            return true
+        }
         val vaultCurrency = runtime.settings.vaultCurrency()
         if (!vaultCurrency.leaderboardEnabled) {
             plugin.reply(sender, "messages.command.baltop.disabled-currency", ph("currency", vaultCurrency.displayName))
@@ -1099,6 +1101,7 @@ class EcoCommand(
         }
         val cause = unwrap(error)
         when (cause) {
+            is RuntimeMutationBusyException -> plugin.replyLater(sender, "messages.common.runtime-busy")
             is InsufficientFundsException -> {
                 plugin.replyLater(
                     sender,
@@ -1127,6 +1130,29 @@ class EcoCommand(
         }
     }
 
+    private fun completeRuntimeMutation(
+        sender: CommandSender,
+        error: Throwable?,
+        success: () -> Unit
+    ) {
+        if (error == null) {
+            success()
+            return
+        }
+        val cause = unwrap(error)
+        when (cause) {
+            is RuntimeMutationBusyException -> plugin.replyLater(sender, "messages.common.runtime-busy")
+            else -> {
+                plugin.logger.log(Level.SEVERE, "Ecolink runtime mutation failed.", cause)
+                plugin.replyLater(
+                    sender,
+                    "messages.common.operation-failed",
+                    ph("error", cause.message ?: cause.javaClass.simpleName)
+                )
+            }
+        }
+    }
+
     private fun sendHelp(sender: CommandSender) {
         plugin.reply(sender, "messages.help.header")
         plugin.reply(sender, "messages.help.me")
@@ -1146,7 +1172,31 @@ class EcoCommand(
         }
     }
 
+    private fun sendMoneyHelp(sender: CommandSender): Boolean {
+        plugin.reply(sender, "messages.help.money-header")
+        plugin.reply(sender, "messages.help.money-query")
+        plugin.reply(sender, "messages.help.money-pay")
+        plugin.reply(sender, "messages.help.money-top")
+        if (sender.hasPermission("ecolink.admin")) {
+            plugin.reply(sender, "messages.help.money-give")
+            plugin.reply(sender, "messages.help.money-set")
+            plugin.reply(sender, "messages.help.money-take")
+        }
+        return true
+    }
+
+    private fun requireMoneySystem(sender: CommandSender, runtime: PluginRuntime): Boolean {
+        if (runtime.vaultHook != null) {
+            return true
+        }
+        plugin.reply(sender, "messages.command.money.unavailable")
+        return false
+    }
+
     private fun completeStandalonePay(args: Array<out String>): MutableList<String> {
+        if (!isMoneySystemAvailable()) {
+            return mutableListOf()
+        }
         return when (args.size) {
             1 -> onlinePlayers(args[0])
             2 -> listOf("10", "100", "1000").filter { it.startsWith(args[1], ignoreCase = true) }.toMutableList()
@@ -1155,6 +1205,9 @@ class EcoCommand(
     }
 
     private fun completeMoney(args: Array<out String>, sender: CommandSender): MutableList<String> {
+        if (!isMoneySystemAvailable()) {
+            return mutableListOf()
+        }
         if (args.size == 1) {
             val options = mutableListOf("pay", "top", "help")
             if (sender.hasPermission("ecolink.admin")) {
@@ -1188,6 +1241,9 @@ class EcoCommand(
     }
 
     private fun completeBalance(sender: CommandSender, args: Array<out String>): MutableList<String> {
+        if (!isMoneySystemAvailable()) {
+            return mutableListOf()
+        }
         return when (args.size) {
             1 -> if (sender.hasPermission("ecolink.balance.others")) onlinePlayers(args[0]) else mutableListOf()
             else -> mutableListOf()
@@ -1195,6 +1251,9 @@ class EcoCommand(
     }
 
     private fun completeBaltop(args: Array<out String>): MutableList<String> {
+        if (!isMoneySystemAvailable()) {
+            return mutableListOf()
+        }
         return mutableListOf()
     }
 
@@ -1353,6 +1412,10 @@ class EcoCommand(
         return Bukkit.getOnlinePlayers().map { it.name }.filter {
             it.startsWith(prefix, ignoreCase = true)
         }.toMutableList()
+    }
+
+    private fun isMoneySystemAvailable(): Boolean {
+        return plugin.runtimeOrNull()?.vaultHook != null
     }
 
     private fun unwrap(error: Throwable): Throwable {

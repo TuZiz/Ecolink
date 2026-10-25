@@ -25,26 +25,12 @@ data class PluginSettings(
     val currencyManagement: CurrencyManagementSettings,
     val shop: ShopSettings
 ) {
-    val balanceScale: Int
-        get() = defaultCurrency().scale
-
-    val startingBalance: BigDecimal
-        get() = defaultCurrency().startingBalance
-
     val maxBalanceScale: Int
         get() = currencyCatalog.values.maxOfOrNull { it.scale } ?: 2
-
-    fun normalize(amount: BigDecimal): BigDecimal {
-        return normalize(defaultCurrencyKey, amount)
-    }
 
     fun normalize(currencyKey: String, amount: BigDecimal): BigDecimal {
         val currency = requireCatalogCurrency(currencyKey)
         return amount.setScale(currency.scale, RoundingMode.HALF_UP)
-    }
-
-    fun format(amount: BigDecimal): String {
-        return format(defaultCurrencyKey, amount)
     }
 
     fun format(currencyKey: String, amount: BigDecimal): String {
@@ -98,14 +84,24 @@ data class PluginSettings(
         return listCatalogCurrencies().filterNot { isCurrencyEnabled(it.key) }
     }
 
-        companion object {
-        fun load(config: FileConfiguration, dataFolder: File? = null): PluginSettings {
+    companion object {
+        fun load(
+            config: FileConfiguration,
+            currencyConfig: FileConfiguration,
+            shopConfig: FileConfiguration,
+            dataFolder: File? = null
+        ): PluginSettings {
             val legacyScale = max(0, config.getInt("economy.scale", 2))
             val legacyStartingBalance = BigDecimal(config.getString("economy.starting-balance", "0.00") ?: "0.00")
-            val catalog = loadCurrencies(config, legacyScale, legacyStartingBalance)
-            val activeKeys = loadActiveCurrencyKeys(config, catalog)
+            val languageLocale = config.getString("language")
+                ?.takeIf(String::isNotBlank)
+                ?: config.getString("language.locale", "zh_CN")
+                ?: "zh_CN"
+            val vaultEnabled = config.getBoolean("compatibility.vault.enabled", true)
+            val catalog = loadCurrencies(currencyConfig, config, legacyScale, legacyStartingBalance, languageLocale)
+            val activeKeys = loadActiveCurrencyKeys(currencyConfig, catalog)
             val currencies = activeKeys.associateWith { catalog.getValue(it) }
-            val defaultKey = (config.getString("currencies.default-key") ?: currencies.values.first().key).lowercase()
+            val defaultKey = (currencyConfig.getString("default-key") ?: currencies.values.first().key).lowercase()
             require(currencies.containsKey(defaultKey)) { "Default currency '$defaultKey' is not enabled." }
             val type = DatabaseType.from(config.getString("storage.type"))
             val storage = loadStorageSettings(
@@ -127,7 +123,7 @@ data class PluginSettings(
                 activeCurrencyKeys = activeKeys,
                 cacheTtlMillis = config.getLong("economy.cache-ttl-millis", 2_000L).coerceAtLeast(0L),
                 language = LanguageSettings(
-                    locale = config.getString("language.locale", "zh_CN") ?: "zh_CN",
+                    locale = languageLocale,
                     fallbackLocale = config.getString("language.fallback-locale", "en_US") ?: "en_US",
                     directory = config.getString("language.directory", "lang") ?: "lang"
                 ),
@@ -137,7 +133,7 @@ data class PluginSettings(
                 ),
                 compatibility = CompatibilitySettings(
                     vault = VaultSettings(
-                        enabled = config.getBoolean("compatibility.vault.enabled", true),
+                        enabled = vaultEnabled,
                         syncTimeoutMillis = config.getLong("compatibility.vault.sync-timeout-millis", 1_500L)
                             .coerceAtLeast(250L)
                     ),
@@ -172,30 +168,32 @@ data class PluginSettings(
                     )
                 ),
                 currencyManagement = CurrencyManagementSettings(
-                    commandEnabled = config.getBoolean("currencies.management.command-enabled", true),
-                    allowCreate = config.getBoolean("currencies.management.allow-create", true),
-                    allowDelete = config.getBoolean("currencies.management.allow-delete", true),
-                    protectedKeys = config.getStringList("currencies.management.protected")
+                    commandEnabled = currencyConfig.getBoolean("management.command-enabled", true),
+                    allowCreate = currencyConfig.getBoolean("management.allow-create", true),
+                    allowDelete = currencyConfig.getBoolean("management.allow-delete", true),
+                    protectedKeys = currencyConfig.getStringList("management.protected")
                         .map { it.lowercase() }
                         .filter { catalog.containsKey(it) }
                         .toSet()
                 ),
-                shop = loadShop(config, catalog)
+                shop = loadShop(shopConfig, catalog)
             )
         }
 
         private fun loadCurrencies(
-            config: FileConfiguration,
+            currencyConfig: FileConfiguration,
+            mainConfig: FileConfiguration,
             legacyScale: Int,
-            legacyStartingBalance: BigDecimal
+            legacyStartingBalance: BigDecimal,
+            locale: String
         ): Map<String, CurrencyDefinition> {
-            val listSection = config.getConfigurationSection("currencies.list")
+            val listSection = currencyConfig.getConfigurationSection("list")
             if (listSection == null || listSection.getKeys(false).isEmpty()) {
                 return mapOf(
                     "coins" to CurrencyDefinition(
                         key = "coins",
-                        displayName = "Coins",
-                        symbol = config.getString("economy.currency-symbol", "$") ?: "$",
+                        displayName = localizedDefaultDisplayName("coins", locale),
+                        symbol = mainConfig.getString("economy.currency-symbol", "$") ?: "$",
                         scale = legacyScale,
                         startingBalance = legacyStartingBalance.setScale(legacyScale, RoundingMode.HALF_UP),
                         transferable = true,
@@ -210,15 +208,15 @@ data class PluginSettings(
                 val key = rawKey.lowercase()
                 val section = listSection.getConfigurationSection(rawKey)
                     ?: error("Currency section missing: $rawKey")
-                key to loadCurrency(key, section, legacyScale, legacyStartingBalance)
+                key to loadCurrency(key, section, legacyScale, legacyStartingBalance, locale)
             }
         }
 
         private fun loadActiveCurrencyKeys(
-            config: FileConfiguration,
+            currencyConfig: FileConfiguration,
             catalog: Map<String, CurrencyDefinition>
         ): Set<String> {
-            val configured = config.getStringList("currencies.enabled")
+            val configured = currencyConfig.getStringList("enabled")
                 .map { it.lowercase() }
                 .filter { catalog.containsKey(it) }
                 .toSet()
@@ -231,16 +229,18 @@ data class PluginSettings(
             key: String,
             section: ConfigurationSection,
             legacyScale: Int,
-            legacyStartingBalance: BigDecimal
+            legacyStartingBalance: BigDecimal,
+            locale: String
         ): CurrencyDefinition {
             val scale = max(0, section.getInt("scale", legacyScale))
             val starting = BigDecimal(
                 section.getString("starting-balance", legacyStartingBalance.toPlainString())
                     ?: legacyStartingBalance.toPlainString()
             ).setScale(scale, RoundingMode.HALF_UP)
+            val rawDisplayName = section.getString("display-name")
             return CurrencyDefinition(
                 key = key,
-                displayName = section.getString("display-name", key.replaceFirstChar { it.uppercase() }) ?: key,
+                displayName = resolveDisplayName(key, rawDisplayName, locale),
                 symbol = section.getString("symbol", "$") ?: "$",
                 scale = scale,
                 startingBalance = starting,
@@ -252,13 +252,13 @@ data class PluginSettings(
         }
 
         private fun loadShop(
-            config: FileConfiguration,
+            shopConfig: FileConfiguration,
             catalog: Map<String, CurrencyDefinition>
         ): ShopSettings {
-            val section = config.getConfigurationSection("shop.products")
+            val section = shopConfig.getConfigurationSection("products")
             if (section == null || section.getKeys(false).isEmpty()) {
                 return ShopSettings(
-                    enabled = config.getBoolean("shop.enabled", false),
+                    enabled = shopConfig.getBoolean("enabled", false),
                     products = emptyMap()
                 )
             }
@@ -268,7 +268,7 @@ data class PluginSettings(
                     if (!productSection.getBoolean("enabled", true)) {
                         return@mapNotNull null
                     }
-                    val currencyKey = (productSection.getString("currency") ?: config.getString("currencies.default-key") ?: "coins")
+                    val currencyKey = (productSection.getString("currency") ?: "coins")
                         .lowercase()
                     require(catalog.containsKey(currencyKey)) {
                         "Shop product '$rawKey' references undefined currency '$currencyKey'."
@@ -291,7 +291,7 @@ data class PluginSettings(
                 .associateBy { it.key }
 
             return ShopSettings(
-                enabled = config.getBoolean("shop.enabled", true),
+                enabled = shopConfig.getBoolean("enabled", true),
                 products = products
             )
         }
@@ -326,6 +326,27 @@ data class PluginSettings(
                 DatabaseType.MYSQL -> "root"
                 DatabaseType.POSTGRESQL -> "postgres"
                 DatabaseType.SQLITE -> ""
+            }
+        }
+
+        private fun resolveDisplayName(key: String, configured: String?, locale: String): String {
+            val normalizedConfigured = configured?.trim().orEmpty()
+            if (normalizedConfigured.isBlank()) {
+                return localizedDefaultDisplayName(key, locale)
+            }
+            if (key == "coins" && normalizedConfigured == "Coins" && locale.startsWith("zh", ignoreCase = true)) {
+                return "金币"
+            }
+            return normalizedConfigured
+        }
+
+        private fun localizedDefaultDisplayName(key: String, locale: String): String {
+            val zh = locale.startsWith("zh", ignoreCase = true)
+            return when (key) {
+                "coins" -> if (zh) "金币" else "Coins"
+                "gems" -> if (zh) "宝石" else "Gems"
+                "tokens" -> if (zh) "代币" else "Tokens"
+                else -> key.replaceFirstChar { it.uppercase() }
             }
         }
 

@@ -16,6 +16,8 @@ object ReasonTags {
 
     fun shopBuy(productKey: String): String = "$SHOP_BUY_PREFIX.${sanitize(productKey)}"
 
+    fun shopRefund(productKey: String): String = "shop.refund.${sanitize(productKey)}"
+
     fun custom(raw: String?, fallback: String): String {
         if (raw.isNullOrBlank()) {
             return fallback

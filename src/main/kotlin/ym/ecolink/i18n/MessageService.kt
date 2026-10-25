@@ -14,62 +14,77 @@ import java.util.concurrent.ConcurrentHashMap
 
 class MessageService(
     private val plugin: JavaPlugin,
-    private val settings: LanguageSettings
+    initialSettings: LanguageSettings
 ) : AutoCloseable {
 
     private val miniMessage: MiniMessage = MiniMessage.miniMessage()
     private val audiences: BukkitAudiences = BukkitAudiences.create(plugin)
     private val missingKeys = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var settings: LanguageSettings = initialSettings
 
-    private lateinit var activeConfig: YamlConfiguration
-    private lateinit var fallbackConfig: YamlConfiguration
-    private lateinit var prefixComponent: Component
+    @Volatile
+    private var bundle: MessageBundle? = null
 
     fun initialize() {
-        saveBundledLanguage("en_US")
-        saveBundledLanguage("zh_CN")
+        reload(settings)
+    }
 
+    @Synchronized
+    fun reload(settings: LanguageSettings) {
+        this.settings = settings
         val languageDir = plugin.dataFolder.resolve(settings.directory).apply { mkdirs() }
-        fallbackConfig = loadConfig(languageDir.resolve("${settings.fallbackLocale}.yml"))
-        activeConfig = if (settings.locale.equals(settings.fallbackLocale, ignoreCase = true)) {
-            fallbackConfig
-        } else {
-            val requestedFile = languageDir.resolve("${settings.locale}.yml")
-            if (requestedFile.isFile) loadConfig(requestedFile) else fallbackConfig
-        }
-        prefixComponent = miniMessage.deserialize(resolveString("prefix", resolvePrefix = false))
+        saveBundledLanguage(languageDir, "en_US")
+        saveBundledLanguage(languageDir, "zh_CN")
+
+        val fallbackConfig = findLanguageFile(languageDir, settings.fallbackLocale)?.let(::loadConfig)
+        val bundledFallbackConfig = loadBundledConfig(settings.fallbackLocale)
+        val activeConfig = findLanguageFile(languageDir, settings.locale)?.let(::loadConfig)
+        val bundledActiveConfig = loadBundledConfig(settings.locale)
+        val usesFallbackLocale = settings.locale.equals(settings.fallbackLocale, ignoreCase = true)
+        val hasAnyConfig = listOf(activeConfig, bundledActiveConfig, fallbackConfig, bundledFallbackConfig).any { it != null }
+        require(hasAnyConfig) { "No language bundle could be loaded for locale '${settings.locale}'." }
+        missingKeys.clear()
+        val nextBundle = MessageBundle(
+            activeConfig = activeConfig,
+            bundledActiveConfig = bundledActiveConfig,
+            fallbackConfig = if (usesFallbackLocale) null else fallbackConfig,
+            bundledFallbackConfig = if (usesFallbackLocale) null else bundledFallbackConfig,
+            activeLocale = settings.locale,
+            prefixComponent = Component.empty()
+        )
+        val prefixComponent = miniMessage.deserialize(resolveString(nextBundle, "prefix", resolvePrefix = false))
+        bundle = nextBundle.copy(prefixComponent = prefixComponent)
     }
 
     fun send(sender: CommandSender, path: String, vararg placeholders: MessagePlaceholder) {
         audiences.sender(sender).sendMessage(render(path, *placeholders))
     }
 
-    fun sendLines(sender: CommandSender, path: String, vararg placeholders: MessagePlaceholder) {
-        renderLines(path, *placeholders).forEach { component ->
-            audiences.sender(sender).sendMessage(component)
-        }
-    }
-
     fun render(path: String, vararg placeholders: MessagePlaceholder): Component {
-        return deserialize(resolveString(path, resolvePrefix = true), placeholders.asList())
-    }
-
-    fun renderLines(path: String, vararg placeholders: MessagePlaceholder): List<Component> {
-        return resolveLines(path).map { line -> deserialize(line, placeholders.asList()) }
+        val snapshot = snapshot()
+        return deserialize(snapshot, resolveString(snapshot, path, resolvePrefix = true), placeholders.asList())
     }
 
     fun raw(path: String): String {
-        return resolveString(path, resolvePrefix = false)
+        val snapshot = snapshot()
+        return resolveString(snapshot, path, resolvePrefix = false)
     }
 
     override fun close() {
         audiences.close()
     }
 
-    private fun saveBundledLanguage(locale: String) {
+    private fun saveBundledLanguage(languageDir: File, locale: String) {
         val resourcePath = "lang/$locale.yml"
-        if (plugin.getResource(resourcePath) != null) {
-            plugin.saveResource(resourcePath, false)
+        val targetFile = languageDir.resolve("$locale.yml")
+        if (targetFile.exists()) {
+            return
+        }
+        plugin.getResource(resourcePath)?.use { input ->
+            targetFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
         }
     }
 
@@ -77,37 +92,72 @@ class MessageService(
         return YamlConfiguration.loadConfiguration(file)
     }
 
-    private fun resolveString(path: String, resolvePrefix: Boolean): String {
-        activeConfig.getString(path)?.let { return it }
-        fallbackConfig.getString(path)?.let { return it }
+    private fun loadBundledConfig(locale: String): YamlConfiguration? {
+        val resourcePath = "lang/${bundledLocale(locale)}.yml"
+        return plugin.getResource(resourcePath)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+            YamlConfiguration.loadConfiguration(reader)
+        }
+    }
+
+    private fun findLanguageFile(languageDir: File, locale: String): File? {
+        val requestedName = "$locale.yml"
+        val requestedFile = languageDir.resolve(requestedName)
+        if (requestedFile.isFile) {
+            return requestedFile
+        }
+        return languageDir.listFiles()
+            ?.firstOrNull { file -> file.isFile && file.name.equals(requestedName, ignoreCase = true) }
+    }
+
+    private fun bundledLocale(locale: String): String {
+        return BUNDLED_LOCALES.firstOrNull { it.equals(locale, ignoreCase = true) } ?: locale
+    }
+
+    private fun snapshot(): MessageBundle {
+        return bundle ?: error("MessageService has not been initialized.")
+    }
+
+    private fun resolveString(
+        bundle: MessageBundle,
+        path: String,
+        resolvePrefix: Boolean
+    ): String {
+        bundle.activeConfig?.getString(path)?.let { value ->
+            if (!isBundledFallbackCopy(bundle, path, value)) {
+                return value
+            }
+        }
+        bundle.bundledActiveConfig?.getString(path)?.let { return it }
+        bundle.fallbackConfig?.getString(path)?.let { return it }
+        bundle.bundledFallbackConfig?.getString(path)?.let { return it }
+        if (bundle.activeLocale.startsWith("zh", ignoreCase = true)) {
+            loadBundledConfig("zh_CN")?.getString(path)?.let { return it }
+        }
         if (missingKeys.add(path)) {
             plugin.logger.warning("Missing language key: $path")
         }
         return if (resolvePrefix) "<red>Missing language key: <white>$path</white></red>" else path
     }
 
-    private fun resolveLines(path: String): List<String> {
-        if (activeConfig.isList(path)) {
-            return activeConfig.getStringList(path)
-        }
-        activeConfig.getString(path)?.let { return listOf(it) }
-        if (fallbackConfig.isList(path)) {
-            return fallbackConfig.getStringList(path)
-        }
-        fallbackConfig.getString(path)?.let { return listOf(it) }
-        if (missingKeys.add(path)) {
-            plugin.logger.warning("Missing language key: $path")
-        }
-        return listOf("<red>Missing language key: <white>$path</white></red>")
+    private fun deserialize(
+        bundle: MessageBundle,
+        template: String,
+        placeholders: List<MessagePlaceholder>
+    ): Component {
+        return miniMessage.deserialize(template, resolver(bundle, placeholders))
     }
 
-    private fun deserialize(template: String, placeholders: List<MessagePlaceholder>): Component {
-        return miniMessage.deserialize(template, resolver(placeholders))
+    private fun isBundledFallbackCopy(bundle: MessageBundle, path: String, value: String): Boolean {
+        val activeValue = bundle.bundledActiveConfig?.getString(path) ?: return false
+        val fallbackValue = bundle.bundledFallbackConfig?.getString(path) ?: return false
+        return bundle.activeLocale.startsWith("zh", ignoreCase = true) &&
+            value == fallbackValue &&
+            activeValue != fallbackValue
     }
 
-    private fun resolver(placeholders: List<MessagePlaceholder>): TagResolver {
+    private fun resolver(bundle: MessageBundle, placeholders: List<MessagePlaceholder>): TagResolver {
         val resolvers = mutableListOf<TagResolver>(
-            Placeholder.component("prefix", prefixComponent)
+            Placeholder.component("prefix", bundle.prefixComponent)
         )
         placeholders.forEach { placeholder ->
             resolvers += Placeholder.unparsed(placeholder.name, placeholder.value)
@@ -115,6 +165,17 @@ class MessageService(
         return TagResolver.resolver(resolvers)
     }
 }
+
+private data class MessageBundle(
+    val activeConfig: YamlConfiguration?,
+    val bundledActiveConfig: YamlConfiguration?,
+    val fallbackConfig: YamlConfiguration?,
+    val bundledFallbackConfig: YamlConfiguration?,
+    val activeLocale: String,
+    val prefixComponent: Component
+)
+
+private val BUNDLED_LOCALES = listOf("en_US", "zh_CN")
 
 data class MessagePlaceholder(
     val name: String,

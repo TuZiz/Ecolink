@@ -13,13 +13,16 @@ Ecolink 是一个面向 `Paper`、`Spigot`、`Folia` 的异步经济插件。
 - MiniMessage 中英文语言系统
 - 支持从 `CMI`、`EssentialsX` 导入经济数据
 - 支持把当前库官方迁移到远端 `PostgreSQL` / `MySQL`
-- 可选接入 `Vault`、`PlaceholderAPI`、`Redis`
+- 若要启用 `money` / `balance` / `pay` / `baltop` 与 Vault 经济兼容，需要安装 `Vault`
+- 可选接入 `PlaceholderAPI`、`Redis`
 
 ## 核心特性
 
 - 数据库读写、迁移、排行榜、流水查询都走异步线程池，不在主线程阻塞。
 - 主线程只保留 Bukkit / Folia 必须的边界操作，例如消息发送、命令注册、桥接挂载。
 - `money` 只处理 `Vault` 主货币，`el` 保留多货币管理和多货币业务。
+- `money` 只在安装并启用 `Vault` 时可用；缺失 Vault 时，`el` 多货币核心仍可继续运行。
+- 检测到 `Vault` 时，Ecolink 会通过 Vault 暴露主经济接口，便于其他插件兼容。
 - 货币定义与启用集分离，支持 `/el create`、`/el delete`、`/el reload`。
 - 货币级能力可配置：是否允许转账、是否对玩家可见、是否允许上排行榜、是否作为 Vault 主货币。
 - 商品购买复用同一套经济服务，不额外分叉资金逻辑。
@@ -81,6 +84,10 @@ Ecolink 是一个面向 `Paper`、`Spigot`、`Folia` 的异步经济插件。
 - `/money set <玩家> <数量>`
 - `/money take <玩家> <数量>`
 
+说明：
+
+- 未安装或禁用 `Vault` 时，这组指令以及 `/balance`、`/pay`、`/baltop` 不可用
+
 ### 兼容指令
 
 下面这些兼容命令也都已经收敛到主货币语义：
@@ -111,14 +118,14 @@ Ecolink 是一个面向 `Paper`、`Spigot`、`Folia` 的异步经济插件。
 
 ## 多货币模型
 
-货币定义位于 `config.yml` 的 `currencies.list`。
+货币定义位于独立的 `currencies.yml` 的 `list`。
 
-当前启用货币位于 `currencies.enabled`。
+当前启用货币位于 `currencies.yml` 的 `enabled`。
 
 这两层的区别：
 
-- `currencies.list` 决定系统里允许定义哪些货币
-- `currencies.enabled` 决定当前运行时真正启用了哪些货币
+- `list` 决定系统里允许定义哪些货币
+- `enabled` 决定当前运行时真正启用了哪些货币
 
 每个货币支持这些配置：
 
@@ -145,30 +152,29 @@ Ecolink 是一个面向 `Paper`、`Spigot`、`Folia` 的异步经济插件。
 示例：
 
 ```yaml
-currencies:
-  default-key: "coins"
-  enabled:
-    - "coins"
-    - "checkin"
-  list:
-    coins:
-      display-name: "金币"
-      symbol: "$"
-      scale: 2
-      starting-balance: "0.00"
-      transferable: true
-      player-visible: true
-      leaderboard-enabled: true
-      vault-primary: true
-    checkin:
-      display-name: "签到币"
-      symbol: "签"
-      scale: 0
-      starting-balance: "0"
-      transferable: false
-      player-visible: false
-      leaderboard-enabled: false
-      vault-primary: false
+default-key: "coins"
+enabled:
+  - "coins"
+  - "checkin"
+list:
+  coins:
+    display-name: "金币"
+    symbol: "$"
+    scale: 2
+    starting-balance: "0.00"
+    transferable: true
+    player-visible: true
+    leaderboard-enabled: true
+    vault-primary: true
+  checkin:
+    display-name: "签到币"
+    symbol: "签"
+    scale: 0
+    starting-balance: "0"
+    transferable: false
+    player-visible: false
+    leaderboard-enabled: false
+    vault-primary: false
 ```
 
 ## 来源标签与幂等充值
@@ -204,7 +210,11 @@ Ecolink 内部已经收口了一套标准来源标签，便于流水、审计和
 
 ## 商品系统
 
-商品配置位于 `config.yml` 的 `shop.products`。
+商品配置位于独立的 `shop.yml`。
+
+旧版本如果还把商店写在 `config.yml` 的 `shop` 节点下，插件会在首次加载时自动迁移出一份 `shop.yml` 作为兼容过渡。
+
+旧版本如果还把多货币写在 `config.yml` 的 `currencies` 节点下，插件会在首次加载时自动迁移出一份 `currencies.yml` 作为兼容过渡。
 
 每个商品支持：
 
@@ -228,25 +238,24 @@ Ecolink 内部已经收口了一套标准来源标签，便于流水、审计和
 示例：
 
 ```yaml
-shop:
-  enabled: true
-  products:
-    vip_week:
-      enabled: true
-      display-name: "VIP 7 Days"
-      currency: "coins"
-      price: "5000.00"
-      commands:
-        - "lp user <player> parent addtemp vip 7d"
+# 默认关闭示例商店。上线前请确认 commands 对应插件已安装，再改为 true。
+enabled: false
+
+products:
+  vip_week:
+    enabled: true
+    display-name: "VIP 7 Days"
+    currency: "coins"
+    price: "5000.00"
+    commands:
+      - "lp user <player> parent addtemp vip 7d"
 ```
 
 ## 语言系统
 
 语言配置：
 
-- `language.locale`
-- `language.fallback-locale`
-- `language.directory`
+- `language`: 一行切换语言，例如 `zh_CN` / `en_US`
 
 内置语言文件：
 
@@ -333,6 +342,7 @@ migration:
 
 ### Vault
 
+- `Vault` 不是插件本体必需前置，但 `money` 系统必须依赖它
 - `vault-primary: true` 的货币会注册为主经济
 - Vault 自身是同步接口，所以桥接层使用受限超时去调用异步核心
 

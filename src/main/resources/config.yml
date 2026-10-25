@@ -1,95 +1,28 @@
-# PostgreSQL remains the recommended primary storage for cross-server economy clusters.
-# MySQL is still supported when you need it.
+# Ecolink 主运行配置。多货币见 currencies.yml，商品见 shop.yml。
 
 server:
+  # 多服环境下每个子服必须不同。
   id: "server-1"
 
 async:
+  # 数据库读写、排行榜、迁移等异步任务线程数。
   worker-threads: 4
 
-language:
-  locale: "zh_CN"
-  fallback-locale: "en_US"
-  directory: "lang"
+# 切换语言：zh_CN / en_US。
+language: "zh_CN"
 
 economy:
-  # Legacy single-currency fallback. Only used when currencies.list is missing.
-  currency-symbol: "$"
-  scale: 2
-  starting-balance: "0.00"
+  # 余额缓存时间，单位毫秒；设为 0 可基本关闭缓存。
   cache-ttl-millis: 2000
 
-currencies:
-  default-key: "coins"
-  enabled:
-    - "coins"
-    - "gems"
-  management:
-    command-enabled: true
-    allow-create: true
-    allow-delete: true
-    protected:
-      - "coins"
-  list:
-    coins:
-      display-name: "Coins"
-      symbol: "$"
-      scale: 2
-      starting-balance: "0.00"
-      transferable: true
-      player-visible: true
-      leaderboard-enabled: true
-      vault-primary: true
-    gems:
-      display-name: "Gems"
-      symbol: "G"
-      scale: 0
-      starting-balance: "0"
-      transferable: false
-      player-visible: true
-      leaderboard-enabled: false
-      vault-primary: false
-    tokens:
-      display-name: "Tokens"
-      symbol: "T"
-      scale: 0
-      starting-balance: "0"
-      transferable: true
-      player-visible: true
-      leaderboard-enabled: true
-      vault-primary: false
-
-shop:
-  enabled: true
-  products:
-    vip_week:
-      enabled: true
-      display-name: "VIP 7 Days"
-      currency: "coins"
-      price: "5000.00"
-      commands:
-        - "lp user <player> parent addtemp vip 7d"
-    gem_pack:
-      enabled: true
-      display-name: "Gem Pack x100"
-      currency: "coins"
-      price: "1200.00"
-      commands:
-        - "el give <player> gems 100"
-
 feature:
+  # 排行榜和流水查询每页显示数量。
   top-page-size: 10
   ledger-page-size: 10
 
-compatibility:
-  vault:
-    enabled: true
-    sync-timeout-millis: 1500
-  placeholderapi:
-    enabled: true
-
 sync:
   redis:
+    # 多服实时余额同步通知；单服一般保持 false。
     enabled: false
     host: "127.0.0.1"
     port: 6379
@@ -99,7 +32,8 @@ sync:
     timeout-millis: 2000
 
 storage:
-  type: "sqlite"
+  # 单服可用 sqlite；跨服经济集群建议 postgresql。
+  type: "sqlite" # sqlite / postgresql / mysql
   sqlite:
     file: "ecolink.db"
   host: "127.0.0.1"
@@ -109,25 +43,3 @@ storage:
   username: "postgres"
   password: "change-me"
   table-prefix: "ecolink_"
-  pool:
-    maximum-size: 8
-    minimum-idle: 2
-    connection-timeout-millis: 10000
-
-migration:
-  cmi-directory: "plugins/CMI"
-  essentials-directory: "plugins/Essentials"
-  storage-target:
-    enabled: false
-    type: "postgresql"
-    host: "127.0.0.1"
-    port: 5432
-    database: "ecolink_cluster"
-    schema: "public"
-    username: "postgres"
-    password: "change-me"
-    table-prefix: "ecolink_"
-    pool:
-      maximum-size: 4
-      minimum-idle: 1
-      connection-timeout-millis: 10000

@@ -5,6 +5,7 @@ import org.bukkit.plugin.java.JavaPlugin
 import ym.ecolink.command.EcoCommand
 import ym.ecolink.config.PluginConfigStore
 import ym.ecolink.config.PluginSettings
+import ym.ecolink.economy.CurrencyDeletionSummary
 import ym.ecolink.economy.EconomyService
 import ym.ecolink.hook.papi.EcolinkPlaceholderExpansion
 import ym.ecolink.hook.vault.VaultHook
@@ -18,10 +19,15 @@ import ym.ecolink.storage.EcolinkDataSourceFactory
 import ym.ecolink.storage.JdbcEconomyRepository
 import ym.ecolink.sync.RedisBalanceSyncService
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.logging.Level
+import java.util.function.Supplier
 
 class Ecolink : JavaPlugin() {
 
+    @Volatile
     lateinit var bootstrapSettings: PluginSettings
         private set
 
@@ -31,6 +37,7 @@ class Ecolink : JavaPlugin() {
     lateinit var messages: MessageService
         private set
 
+    @Volatile
     lateinit var startupFuture: CompletableFuture<PluginRuntime>
         private set
 
@@ -43,7 +50,16 @@ class Ecolink : JavaPlugin() {
     @Volatile
     private var startupFailure: Throwable? = null
 
+    @Volatile
+    private var sharedVaultHook: VaultHook? = null
+
     private val runtimeLock = Any()
+    private val runtimeMutationBusy = AtomicBoolean(false)
+    private val runtimeMutationExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "ecolink-runtime-mutation").apply {
+            isDaemon = true
+        }
+    }
 
     override fun onEnable() {
         saveDefaultConfig()
@@ -51,6 +67,7 @@ class Ecolink : JavaPlugin() {
         bootstrapSettings = configStore.loadSettings()
         messages = MessageService(this, bootstrapSettings.language).also { it.initialize() }
         dispatcher = ServerTaskDispatcher(this, bootstrapSettings.workerThreads)
+        syncVaultHook(bootstrapSettings)
 
         val commandHandler = EcoCommand(this)
         bindCommand("el", commandHandler)
@@ -63,10 +80,13 @@ class Ecolink : JavaPlugin() {
 
         startupFuture = dispatcher.supplyAsync {
             synchronized(runtimeLock) {
-                bootstrap(bootstrapSettings).also { created ->
-                    installBridgesBlocking(created)
-                    runtime = created
-                    startupFailure = null
+                val created = bootstrap(bootstrapSettings)
+                try {
+                    publishInitialRuntime(created)
+                    created
+                } catch (error: Throwable) {
+                    created.shutdown()
+                    throw error
                 }
             }
         }
@@ -75,6 +95,8 @@ class Ecolink : JavaPlugin() {
             if (error != null) {
                 val cause = unwrap(error)
                 startupFailure = cause
+                sharedVaultHook?.close()
+                sharedVaultHook = null
                 logger.log(Level.SEVERE, "Ecolink failed to initialize.", cause)
                 return@whenComplete
             }
@@ -91,8 +113,13 @@ class Ecolink : JavaPlugin() {
     }
 
     override fun onDisable() {
+        sharedVaultHook?.close()
+        sharedVaultHook = null
+        runtime?.vaultHook = null
         runtime?.shutdown()
         messages.close()
+        runtimeMutationExecutor.shutdownNow()
+        runtimeMutationBusy.set(false)
         dispatcher.shutdown()
     }
 
@@ -103,20 +130,34 @@ class Ecolink : JavaPlugin() {
     fun activeSettings(): PluginSettings = runtime?.settings ?: bootstrapSettings
 
     fun reloadRuntime(): CompletableFuture<PluginRuntime> {
-        return dispatcher.supplyAsync {
-            synchronized(runtimeLock) {
-                val newSettings = configStore.loadSettings()
-                replaceRuntime(newSettings)
-            }
+        return submitRuntimeMutation {
+            val newSettings = configStore.loadSettings()
+            replaceRuntime(newSettings)
         }
     }
 
     fun updateEnabledCurrencies(enabled: Collection<String>): CompletableFuture<PluginRuntime> {
-        return dispatcher.supplyAsync {
-            synchronized(runtimeLock) {
-                val newSettings = configStore.updateEnabledCurrencies(enabled)
-                replaceRuntime(newSettings)
-            }
+        return submitRuntimeMutation {
+            val newSettings = configStore.updateEnabledCurrencies(enabled)
+            replaceRuntime(newSettings)
+        }
+    }
+
+    fun deleteCurrencyDataAndDisable(currencyKey: String): CompletableFuture<CurrencyDeletionSummary> {
+        return submitRuntimeMutation {
+            val previousRuntime = runtime ?: error("Ecolink runtime is not ready.")
+            val previousSettings = previousRuntime.settings
+            val normalizedCurrency = previousSettings.requireCurrency(currencyKey).key
+            val newSettings = configStore.updateEnabledCurrencies(previousSettings.activeCurrencyKeys - normalizedCurrency)
+            val newRuntime = bootstrap(newSettings)
+            publishReplacementRuntime(
+                previousRuntime = previousRuntime,
+                previousSettings = previousSettings,
+                newRuntime = newRuntime,
+                settings = newSettings
+            )
+            previousRuntime.shutdownCore()
+            newRuntime.repository.deleteCurrencyData(normalizedCurrency)
         }
     }
 
@@ -124,19 +165,9 @@ class Ecolink : JavaPlugin() {
         messages.send(sender, path, *placeholders)
     }
 
-    fun replyLines(sender: CommandSender, path: String, vararg placeholders: MessagePlaceholder) {
-        messages.sendLines(sender, path, *placeholders)
-    }
-
     fun replyLater(sender: CommandSender, path: String, vararg placeholders: MessagePlaceholder) {
         dispatcher.runOnSender(sender) {
             reply(sender, path, *placeholders)
-        }
-    }
-
-    fun replyLinesLater(sender: CommandSender, path: String, vararg placeholders: MessagePlaceholder) {
-        dispatcher.runOnSender(sender) {
-            replyLines(sender, path, *placeholders)
         }
     }
 
@@ -147,32 +178,93 @@ class Ecolink : JavaPlugin() {
         }
     }
 
+    private fun <T> submitRuntimeMutation(block: () -> T): CompletableFuture<T> {
+        if (!runtimeMutationBusy.compareAndSet(false, true)) {
+            return failedFuture(RuntimeMutationBusyException())
+        }
+        return CompletableFuture.supplyAsync(
+            Supplier {
+                try {
+                    synchronized(runtimeLock) {
+                        block()
+                    }
+                } finally {
+                    runtimeMutationBusy.set(false)
+                }
+            },
+            runtimeMutationExecutor
+        )
+    }
+
     private fun replaceRuntime(settings: PluginSettings): PluginRuntime {
         val previousRuntime = runtime
-        val previousMessages = messages
-        val newMessages = MessageService(this, settings.language).also { it.initialize() }
-        return try {
-            val newRuntime = bootstrap(settings)
-            detachBridgesBlocking(previousRuntime)
-            installBridgesBlocking(newRuntime)
-            bootstrapSettings = settings
+        val previousSettings = bootstrapSettings
+        val newRuntime = bootstrap(settings)
+        publishReplacementRuntime(
+            previousRuntime = previousRuntime,
+            previousSettings = previousSettings,
+            newRuntime = newRuntime,
+            settings = settings
+        )
+        previousRuntime?.shutdownCore()
+        return newRuntime
+    }
+
+    private fun publishInitialRuntime(newRuntime: PluginRuntime) {
+        runOnMainAndWait {
+            syncVaultHook(newRuntime.settings)
+            installOptionalBridges(newRuntime)
             runtime = newRuntime
-            startupFuture = CompletableFuture.completedFuture(newRuntime)
             startupFailure = null
-            messages = newMessages
-            previousRuntime?.shutdownCore()
-            previousMessages.close()
-            newRuntime
-        } catch (error: Throwable) {
-            newMessages.close()
-            if (previousRuntime != null) {
-                runCatching {
-                    installBridgesBlocking(previousRuntime)
-                }.onFailure { bridgeError ->
-                    logger.log(Level.SEVERE, "Failed to restore previous bridges after reload failure.", bridgeError)
+        }
+    }
+
+    private fun publishReplacementRuntime(
+        previousRuntime: PluginRuntime?,
+        previousSettings: PluginSettings,
+        newRuntime: PluginRuntime,
+        settings: PluginSettings
+    ) {
+        try {
+            runOnMainAndWait {
+                try {
+                    previousRuntime?.detachPlatformHooks()
+                    syncVaultHook(settings)
+                    installOptionalBridges(newRuntime)
+                    messages.reload(settings.language)
+                    bootstrapSettings = settings
+                    runtime = newRuntime
+                    startupFuture = CompletableFuture.completedFuture(newRuntime)
+                    startupFailure = null
+                } catch (error: Throwable) {
+                    rollbackRuntimePublish(previousRuntime, previousSettings, newRuntime)
+                    throw error
                 }
             }
+        } catch (error: Throwable) {
+            newRuntime.shutdown()
             throw error
+        }
+    }
+
+    private fun rollbackRuntimePublish(
+        previousRuntime: PluginRuntime?,
+        previousSettings: PluginSettings,
+        newRuntime: PluginRuntime
+    ) {
+        runCatching {
+            newRuntime.detachPlatformHooks()
+            newRuntime.vaultHook = null
+        }.onFailure { rollbackError ->
+            logger.log(Level.SEVERE, "Failed to rollback new runtime platform hooks.", rollbackError)
+        }
+        runCatching {
+            syncVaultHook(previousSettings)
+            if (previousRuntime != null) {
+                installOptionalBridges(previousRuntime)
+            }
+        }.onFailure { rollbackError ->
+            logger.log(Level.SEVERE, "Failed to restore previous runtime platform hooks.", rollbackError)
         }
     }
 
@@ -213,13 +305,8 @@ class Ecolink : JavaPlugin() {
     }
 
     private fun installOptionalBridges(runtime: PluginRuntime) {
-        if (runtime.settings.compatibility.vault.enabled) {
-            val hook = VaultHook(this, runtime.settings, runtime.economyService)
-            if (hook.register()) {
-                runtime.vaultHook = hook
-                logger.info("Vault hook registered.")
-            }
-        }
+        runtime.vaultHook = sharedVaultHook
+
         if (runtime.settings.compatibility.placeholderApi.enabled &&
             server.pluginManager.getPlugin("PlaceholderAPI") != null
         ) {
@@ -231,22 +318,37 @@ class Ecolink : JavaPlugin() {
         }
     }
 
-    private fun installBridgesBlocking(runtime: PluginRuntime) {
-        runOnMainAndWait {
-            installOptionalBridges(runtime)
-        }
-    }
-
-    private fun detachBridgesBlocking(runtime: PluginRuntime?) {
-        if (runtime == null) {
+    private fun syncVaultHook(settings: PluginSettings) {
+        if (!settings.compatibility.vault.enabled) {
+            sharedVaultHook?.close()
+            sharedVaultHook = null
+            runtime?.vaultHook = null
             return
         }
-        runOnMainAndWait {
-            runtime.detachPlatformHooks()
+        if (server.pluginManager.getPlugin("Vault") == null) {
+            sharedVaultHook?.close()
+            sharedVaultHook = null
+            runtime?.vaultHook = null
+            logger.warning("Vault not found. Money system is disabled.")
+            return
         }
+        if (sharedVaultHook == null) {
+            val hook = VaultHook(this)
+            if (hook.register()) {
+                sharedVaultHook = hook
+                logger.info("Vault hook registered.")
+            } else {
+                logger.warning("Vault is installed but the hook failed to register. Money system is disabled.")
+            }
+        }
+        runtime?.vaultHook = sharedVaultHook
     }
 
     private fun runOnMainAndWait(action: () -> Unit) {
+        if (server.isPrimaryThread) {
+            action()
+            return
+        }
         val future = CompletableFuture<Unit>()
         dispatcher.runGlobal {
             try {
@@ -261,6 +363,10 @@ class Ecolink : JavaPlugin() {
 
     private fun unwrap(error: Throwable): Throwable {
         return error.cause ?: error
+    }
+
+    private fun <T> failedFuture(error: Throwable): CompletableFuture<T> {
+        return CompletableFuture<T>().also { it.completeExceptionally(error) }
     }
 }
 
@@ -279,8 +385,6 @@ data class PluginRuntime(
     fun detachPlatformHooks() {
         placeholderExpansion?.unregister()
         placeholderExpansion = null
-        vaultHook?.close()
-        vaultHook = null
     }
 
     fun shutdownCore() {
@@ -293,3 +397,7 @@ data class PluginRuntime(
         shutdownCore()
     }
 }
+
+class RuntimeMutationBusyException : IllegalStateException(
+    "Another runtime mutation is already in progress."
+)

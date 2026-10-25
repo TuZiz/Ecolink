@@ -1,0 +1,20 @@
+# 商品配置默认关闭。上线前请确认 commands 对应插件已安装，再改为 true。
+enabled: false
+
+products:
+  # commands 会以控制台身份执行，支持 <player>、<player_uuid>、<product>、<price> 等占位符。
+  vip_week:
+    enabled: true
+    display-name: "VIP 7 Days"
+    currency: "coins"
+    price: "5000.00"
+    commands:
+      - "lp user <player> parent addtemp vip 7d"
+
+  gem_pack:
+    enabled: true
+    display-name: "Gem Pack x100"
+    currency: "coins"
+    price: "1200.00"
+    commands:
+      - "el give <player> gems 100"

@@ -241,15 +241,6 @@ class EconomyService(
         return resolveIdentity(selector).get(settings.compatibility.vault.syncTimeoutMillis, TimeUnit.MILLISECONDS)
     }
 
-    fun deleteCurrencyData(currencyKey: String): CompletableFuture<CurrencyDeletionSummary> {
-        return dispatcher.supplyAsync {
-            val normalizedCurrency = settings.requireCurrency(currencyKey).key
-            val summary = repository.deleteCurrencyData(normalizedCurrency)
-            clearCurrencyCache(normalizedCurrency)
-            summary
-        }
-    }
-
     private fun mutateBalance(
         target: AccountIdentity,
         currencyKey: String,
