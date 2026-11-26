@@ -17,6 +17,10 @@ dependencies {
     compileOnly("org.spigotmc:spigot-api:26.1.1-R0.1-SNAPSHOT")
     compileOnly("com.github.MilkBowl:VaultAPI:1.7.1")
     compileOnly("me.clip:placeholderapi:2.11.6")
+    testImplementation("org.spigotmc:spigot-api:26.1.1-R0.1-SNAPSHOT")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testImplementation("org.mockito:mockito-core:5.20.0")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 
     implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk8")
     implementation("net.kyori:adventure-platform-bukkit:4.3.4")
@@ -35,6 +39,9 @@ kotlin {
 }
 
 tasks {
+    test {
+        useJUnitPlatform()
+    }
     jar {
         enabled = false
     }

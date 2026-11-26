@@ -3,6 +3,7 @@ package ym.ecolink.storage
 import ym.ecolink.config.PluginSettings
 import ym.ecolink.economy.AccountIdentity
 import ym.ecolink.economy.AccountRecord
+import ym.ecolink.economy.BalanceChange
 import ym.ecolink.economy.CurrencyDeletionSummary
 import ym.ecolink.economy.ImportedBalance
 import ym.ecolink.economy.InsufficientFundsException
@@ -137,13 +138,25 @@ class JdbcEconomyRepository(
         actor: String,
         reason: String
     ): AccountRecord {
+        return setBalanceChange(identity, currencyKey, amount, startingBalance, serverId, actor, reason).record
+    }
+
+    override fun setBalanceChange(
+        identity: AccountIdentity,
+        currencyKey: String,
+        amount: BigDecimal,
+        startingBalance: BigDecimal,
+        serverId: String,
+        actor: String,
+        reason: String
+    ): BalanceChange {
         dataSource.connection.use { connection ->
             connection.autoCommit = false
             return transaction(connection) {
                 val current = ensureBalance(connection, identity, currencyKey, startingBalance, serverId, touchIdentity = true)
                 val updated = writeBalance(connection, current, identity, amount, serverId)
                 appendLedger(connection, updated, null, LedgerAction.SET, normalize(currencyKey, amount), actor, reason, serverId)
-                updated
+                BalanceChange(updated, updated.balance.subtract(current.balance))
             }
         }
     }

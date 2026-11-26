@@ -21,6 +21,13 @@ class EconomyService(
     @Volatile
     private var mutationListener: ((BalanceSyncRecord) -> Unit)? = null
 
+    @Volatile
+    private var balanceNotification: ((BalanceChange) -> Unit)? = null
+
+    fun setBalanceNotification(notification: (BalanceChange) -> Unit) {
+        balanceNotification = notification
+    }
+
     fun setMutationListener(listener: (BalanceSyncRecord) -> Unit) {
         mutationListener = listener
     }
@@ -106,18 +113,18 @@ class EconomyService(
     ): CompletableFuture<AccountRecord> {
         return dispatcher.supplyAsync {
             val normalizedCurrency = requireCurrency(currencyKey)
-            val updated = remember(
-                repository.setBalance(
-                    identity = target,
-                    currencyKey = normalizedCurrency,
-                    amount = settings.normalize(normalizedCurrency, amount),
-                    startingBalance = settings.requireCurrency(normalizedCurrency).startingBalance,
-                    serverId = settings.serverId,
-                    actor = actor,
-                    reason = reason
-                )
+            val change = repository.setBalanceChange(
+                identity = target,
+                currencyKey = normalizedCurrency,
+                amount = settings.normalize(normalizedCurrency, amount),
+                startingBalance = settings.requireCurrency(normalizedCurrency).startingBalance,
+                serverId = settings.serverId,
+                actor = actor,
+                reason = reason
             )
+            val updated = remember(change.record)
             publish(updated)
+            notifyBalanceChange(change)
             updated
         }
     }
@@ -129,6 +136,26 @@ class EconomyService(
         amount: BigDecimal,
         actor: String,
         reason: String
+    ): CompletableFuture<RechargeReceipt> = rechargeWithNotification(target, currencyKey, transactionId, amount, actor, reason, true)
+
+    /** A per-operation policy: concurrent ordinary mutations still send their own notifications. */
+    fun rechargeQuiet(
+        target: AccountIdentity,
+        currencyKey: String,
+        transactionId: String,
+        amount: BigDecimal,
+        actor: String,
+        reason: String
+    ): CompletableFuture<RechargeReceipt> = rechargeWithNotification(target, currencyKey, transactionId, amount, actor, reason, false)
+
+    private fun rechargeWithNotification(
+        target: AccountIdentity,
+        currencyKey: String,
+        transactionId: String,
+        amount: BigDecimal,
+        actor: String,
+        reason: String,
+        notify: Boolean
     ): CompletableFuture<RechargeReceipt> {
         return dispatcher.supplyAsync {
             val normalizedCurrency = requireCurrency(currencyKey)
@@ -142,9 +169,15 @@ class EconomyService(
                 actor = actor,
                 reason = reason
             )
-            val remembered = remember(receipt.record)
+            // A duplicate receipt contains its historical balance. Refresh the account instead of
+            // rolling the live cache back past newer ordinary transactions.
+            val current = if (receipt.duplicate) repository.getOrCreate(
+                target, normalizedCurrency, settings.requireCurrency(normalizedCurrency).startingBalance, settings.serverId
+            ) else receipt.record
+            val remembered = remember(current)
             if (!receipt.duplicate) {
                 publish(remembered)
+                if (notify) notifyBalanceChange(BalanceChange(remembered, receipt.amount))
             }
             receipt.copy(record = remembered)
         }
@@ -175,6 +208,7 @@ class EconomyService(
             )
             val updatedSource = remember(receipt.from)
             val updatedTarget = remember(receipt.to)
+            // Pay command feedback includes each player's balance; do not send a second generic notice.
             publish(updatedSource)
             publish(updatedTarget)
             TransferReceipt(updatedSource, updatedTarget)
@@ -266,7 +300,14 @@ class EconomyService(
                 )
             )
             publish(updated)
+            notifyBalanceChange(BalanceChange(updated, settings.normalize(normalizedCurrency, delta)))
             updated
+        }
+    }
+
+    private fun notifyBalanceChange(change: BalanceChange) {
+        if (change.delta.signum() != 0) {
+            balanceNotification?.invoke(change)
         }
     }
 

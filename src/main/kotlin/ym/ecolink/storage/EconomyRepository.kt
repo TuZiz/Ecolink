@@ -2,6 +2,7 @@ package ym.ecolink.storage
 
 import ym.ecolink.economy.AccountIdentity
 import ym.ecolink.economy.AccountRecord
+import ym.ecolink.economy.BalanceChange
 import ym.ecolink.economy.CurrencyDeletionSummary
 import ym.ecolink.economy.ImportedBalance
 import ym.ecolink.economy.LedgerAction
@@ -47,6 +48,17 @@ interface EconomyRepository {
         actor: String,
         reason: String
     ): AccountRecord
+
+    /** Returns the actual difference captured inside the same transaction as the balance write. */
+    fun setBalanceChange(
+        identity: AccountIdentity,
+        currencyKey: String,
+        amount: BigDecimal,
+        startingBalance: BigDecimal,
+        serverId: String,
+        actor: String,
+        reason: String
+    ): BalanceChange
 
     fun applyRecharge(
         identity: AccountIdentity,

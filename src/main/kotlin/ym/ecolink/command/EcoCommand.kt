@@ -591,8 +591,9 @@ class EcoCommand(
                         Bukkit.getPlayer(receipt.to.uuid)?.takeIf { it.isOnline }?.let { targetPlayer ->
                             plugin.replyLater(
                                 targetPlayer,
-                                "messages.command.pay.received",
+                                "messages.command.pay.received-balance",
                                 ph("currency", currency.displayName),
+                                ph("balance", runtime.settings.format(currency.key, receipt.to.balance)),
                                 ph("amount", runtime.settings.format(currency.key, amount)),
                                 ph("player", player.name)
                             )

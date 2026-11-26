@@ -1,6 +1,7 @@
 package ym.ecolink.i18n
 
 import net.kyori.adventure.platform.bukkit.BukkitAudiences
+import net.kyori.adventure.audience.Audience
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.minimessage.MiniMessage
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder
@@ -58,7 +59,13 @@ class MessageService(
     }
 
     fun send(sender: CommandSender, path: String, vararg placeholders: MessagePlaceholder) {
-        audiences.sender(sender).sendMessage(render(path, *placeholders))
+        val message = render(path, *placeholders)
+        // Paper senders expose Adventure directly; avoid legacy platform facets on modern servers.
+        if (sender is Audience) {
+            sender.sendMessage(message)
+        } else {
+            audiences.sender(sender).sendMessage(message)
+        }
     }
 
     fun render(path: String, vararg placeholders: MessagePlaceholder): Component {

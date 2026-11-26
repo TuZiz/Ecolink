@@ -6,6 +6,7 @@ import ym.ecolink.command.EcoCommand
 import ym.ecolink.config.PluginConfigStore
 import ym.ecolink.config.PluginSettings
 import ym.ecolink.economy.CurrencyDeletionSummary
+import ym.ecolink.economy.BalanceNotifier
 import ym.ecolink.economy.EconomyService
 import ym.ecolink.hook.papi.EcolinkPlaceholderExpansion
 import ym.ecolink.hook.vault.VaultHook
@@ -124,6 +125,21 @@ class Ecolink : JavaPlugin() {
     }
 
     fun runtimeOrNull(): PluginRuntime? = runtime
+
+    /** Nonblocking, idempotent, per-credit quiet API. Ordinary Vault deposits remain unchanged. */
+    fun creditVaultQuiet(request: java.util.UUID, player: java.util.UUID, username: String?, amount: java.math.BigDecimal): CompletableFuture<java.math.BigDecimal> =
+        ym.ecolink.api.QuietVaultCredits(this).credit(request, player, username, amount)
+
+    /** Plain formatted income/current balance, without a deposit or notification side effect. */
+    fun vaultBalanceSummary(player: java.util.UUID, income: java.math.BigDecimal): CompletableFuture<Map<String, String>> {
+        val current = runtime
+        if (!isEnabled || current == null || !current.settings.compatibility.vault.enabled) {
+            return CompletableFuture.failedFuture(IllegalStateException("Ecolink Vault runtime unavailable"))
+        }
+        return ym.ecolink.api.VaultBalanceSummary(current.settings, current.economyService) {
+            isEnabled && runtime === current
+        }.read(player, income)
+    }
 
     fun startupErrorOrNull(): Throwable? = startupFailure
 
@@ -277,6 +293,7 @@ class Ecolink : JavaPlugin() {
         )
         repository.initialize()
         val economyService = EconomyService(settings, repository, dispatcher)
+        economyService.setBalanceNotification(BalanceNotifier(this, settings, economyService)::notify)
         val migrationService = MigrationService(settings, repository, dispatcher)
         val shopService = ShopService(this, settings, economyService, dispatcher)
         val redisSyncService = if (settings.redisSync.enabled) {

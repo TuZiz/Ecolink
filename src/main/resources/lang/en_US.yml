@@ -25,6 +25,9 @@ usage:
   ledger: '/el ledger <player> [currency] [page]'
 
 messages:
+  balance:
+    increased: '<#7CFFCB>+<amount></#7CFFCB> <#CBD5E1>| Current balance: </#CBD5E1><#FBBF24><balance></#FBBF24>'
+    decreased: '<#FF6B6B>-<amount></#FF6B6B> <#CBD5E1>| Current balance: </#CBD5E1><#FBBF24><balance></#FBBF24>'
   system:
     startup-failed: '<prefix><#FF6B6B>Plugin startup failed:</#FF6B6B> <white><error></white>'
     starting: '<prefix><#FFD166>Plugin is still starting. Please retry in a moment.</#FFD166>'
@@ -87,7 +90,7 @@ messages:
       currency-locked: '<prefix><#FF6B6B><currency> cannot be transferred.</#FF6B6B>'
       self: '<prefix><#FF6B6B>You cannot pay yourself.</#FF6B6B>'
       sent: '<prefix><#7CFFCB>Paid</#7CFFCB> <white><target></white> <white><amount></white> <gray>(remaining <balance>)</gray>'
-      received: '<prefix><#7CFFCB>Received</#7CFFCB> <white><amount></white> <gray>from</gray> <white><player></white>'
+      received-balance: '<prefix><#7CFFCB>Received </#7CFFCB><#FFD166><amount></#FFD166><#AAAAAA> from </#AAAAAA><#FFFFFF><player></#FFFFFF><#AAAAAA>. Current </#AAAAAA><#FFFFFF><currency></#FFFFFF><#AAAAAA> balance: </#AAAAAA><#FFD166><balance></#FFD166>'
     baltop:
       header: '<prefix><gradient:#4FC3F7:#7CFFCB><bold>Balance Top</bold></gradient> <gray><currency> | page <page></gray>'
       empty: '<prefix><gray>No account data on this page.</gray>'

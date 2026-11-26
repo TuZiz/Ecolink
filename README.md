@@ -1,5 +1,7 @@
 # Ecolink
 
+Genlite 自动出售可使用新增的[异步静默入账 API](docs/异步静默入账API.md)：每笔即时入账，由 Genlite 每分钟汇总提示；普通交易通知保持原行为。
+
 Ecolink 是一个面向 `Paper`、`Spigot`、`Folia` 的异步经济插件。
 
 当前定位：
